@@ -297,8 +297,33 @@
     }
   }
 
+  // ===== Stop cache (persists recently visited stops for hash restoration) =====
+  const STOP_CACHE_KEY = 'tfi-stop-cache';
+  const STOP_CACHE_MAX = 50;
+
+  function cacheStop(stop) {
+    try {
+      const cache = JSON.parse(localStorage.getItem(STOP_CACHE_KEY) || '{}');
+      cache[stop.id] = { id: stop.id, name: stop.name, type: stop.type };
+      // Evict oldest entries if over limit
+      const keys = Object.keys(cache);
+      if (keys.length > STOP_CACHE_MAX) {
+        keys.slice(0, keys.length - STOP_CACHE_MAX).forEach(k => delete cache[k]);
+      }
+      localStorage.setItem(STOP_CACHE_KEY, JSON.stringify(cache));
+    } catch (e) { /* storage full — silently ignore */ }
+  }
+
+  function getCachedStop(id) {
+    try {
+      const cache = JSON.parse(localStorage.getItem(STOP_CACHE_KEY) || '{}');
+      return cache[id] || null;
+    } catch (e) { return null; }
+  }
+
   // ===== Navigation =====
   function navigateToDepartures(stop) {
+    cacheStop(stop);
     history.pushState({ stop }, '', '#' + stop.id);
     showDepartures(stop);
   }
@@ -1581,7 +1606,36 @@
   initTheme();
   renderFavourites();
   showBottomNav();
-  loadNearbyStops();
+
+  // Hash restoration — if opened via a bookmarked/shared stop link
+  const initHash = window.location.hash.slice(1);
+  if (initHash && initHash !== 'trip') {
+    // Check favourites first (always available)
+    const fromFav = state.favourites.find(s => s.id === initHash);
+    // Then check the recently-visited cache
+    const fromCache = !fromFav ? getCachedStop(initHash) : null;
+    const restoredStop = fromFav || fromCache;
+    if (restoredStop) {
+      // Restore without pushing another history entry (we're already at #stopId)
+      showDepartures(restoredStop);
+    } else {
+      // Unknown stop — try a locationLookup by ID as last resort
+      fetch(API(`/api/locationLookup?${new URLSearchParams({ query: initHash, allowedTypes: 'BUS_STOP,TRAIN_STATION,TRAM_STOP,TRAM_STOP_AREA,COACH_STOP,FERRY_PORT', language: 'en' })}`))
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+          const locs = Array.isArray(data) ? data : (data?.locations || []);
+          const match = locs.find(l => (l.id || l.stopId || l.locationId) === initHash);
+          if (match) {
+            showDepartures({ id: match.id || match.stopId || match.locationId, name: match.name || match.stopName || match.displayName || initHash, type: match.type || match.stopType || 'BUS_STOP' });
+          } else {
+            loadNearbyStops(); // nothing matched — fall through to normal home screen
+          }
+        })
+        .catch(() => loadNearbyStops());
+    }
+  } else {
+    loadNearbyStops();
+  }
 
   if (window.innerWidth > 600) {
     setTimeout(() => el.searchInput.focus(), 300);
